@@ -26,6 +26,8 @@ CONFIRMED:
 - The QR (drop-off returns only) is a plain <img>, not canvas/JS-rendered:
   a presigned S3 URL like
   https://trans-qrcode-images-na.s3.amazonaws.com/<carrier-tracking-number>.gif
+  or, as seen 2026-12-27, the regional host and a .png:
+  https://trans-qrcode-images-na.s3.us-east-1.amazonaws.com/<carrier-tracking-number>.png
   Being presigned, it needs no Amazon auth to fetch - only the page that
   contains the <img src> needs an authenticated request. Confirmed against
   a FedEx drop-off only, though - three real UPS drop-off returns (Drop
@@ -89,7 +91,11 @@ RETURNS_LIST_URL = "https://www.amazon.com/your-returns"
 _RETURN_CARD_CLASS = "item-return-history-card"
 _RETURN_STATUS_LINK_ATTRS = {"data-event-type": "returnHistoryItemCard:viewReturnStatus"}
 _ITEM_LINK_SELECTOR = 'a.a-size-base.a-link-normal[href*="/dp/"]'
-_QR_IMAGE_URL_PATTERN = re.compile(r"https://trans-qrcode-images-na\.s3\.amazonaws\.com/[^\"'\s]+")
+# The region segment is optional: Amazon moved from the global S3 hostname
+# to a regional one (s3.us-east-1.amazonaws.com) by 2026-12.
+_QR_IMAGE_URL_PATTERN = re.compile(
+    r"https://trans-qrcode-images-na\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com/[^\"'\s]+"
+)
 # Only confirmed against a FedEx drop-off so far. Used purely for logging
 # when the primary pattern misses, so the next carrier's real URL shows up
 # in bot.log instead of needing another manual HTML paste to diagnose.

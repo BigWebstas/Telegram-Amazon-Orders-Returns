@@ -64,6 +64,9 @@ structure - the card-scoped selectors above came from actual view-source
 snippets instead and have held up across multiple different cards.
 
 BEST EFFORT / UNVERIFIED (revisit once more real examples are seen):
+- The item photo is assumed to be an <img> inside the return card with an
+  Amazon CDN /images/I/ URL. If not found, messages go out without it and
+  "no item image found" is logged.
 - "Drop off by [date]" as the pre-shipment status text is still a guess,
   not yet observed directly.
 - Cards with no item-name link (unlikely, but not proven impossible) fall
@@ -91,6 +94,11 @@ RETURNS_LIST_URL = "https://www.amazon.com/your-returns"
 _RETURN_CARD_CLASS = "item-return-history-card"
 _RETURN_STATUS_LINK_ATTRS = {"data-event-type": "returnHistoryItemCard:viewReturnStatus"}
 _ITEM_LINK_SELECTOR = 'a.a-size-base.a-link-normal[href*="/dp/"]'
+# Product photos live under /images/I/; site chrome and lazy-load
+# placeholders live under /images/G/.
+_ITEM_IMAGE_URL_PATTERN = re.compile(
+    r"https://(?:m\.media-amazon|images-na\.ssl-images-amazon)\.com/images/I/[^\"'\s]+$"
+)
 # The region segment is optional: Amazon moved from the global S3 hostname
 # to a regional one (s3.us-east-1.amazonaws.com) by 2026-12.
 _QR_IMAGE_URL_PATTERN = re.compile(
@@ -132,6 +140,7 @@ class ReturnSummary:
     item_description: str
     return_status: str
     return_details_link: str
+    item_image_url: str | None = None
 
 
 def format_return_message(ret: ReturnSummary, *, heading: str = "\U0001F504 Return in progress") -> str:
@@ -159,6 +168,18 @@ def _extract_item_description(card) -> str:
     if link and link.text.strip():
         return link.text.strip()
     return "Return"
+
+
+def _extract_item_image_url(card) -> str | None:
+    """Best effort: the card's product photo, preferring one that links to
+    the product. Lazy-loaded images keep the real URL in data-* attributes."""
+    for img in card.select('a[href*="/dp/"] img') + card.select("img"):
+        for attr in ("data-a-hires", "data-src", "src"):
+            url = img.get(attr) or ""
+            if _ITEM_IMAGE_URL_PATTERN.match(url):
+                # Swap the thumbnail size modifier for a readable size.
+                return re.sub(r"\._[^/]+_(\.\w+)$", r"._SL500_\1", url)
+    return None
 
 
 def get_returns_in_progress(session: AmazonSession) -> list[ReturnSummary]:
@@ -196,6 +217,9 @@ def get_returns_in_progress(session: AmazonSession) -> list[ReturnSummary]:
             continue
 
         item_description = _extract_item_description(card)
+        item_image_url = _extract_item_image_url(card)
+        if not item_image_url:
+            logger.info("rmaId=%s: no item image found in return card.", rma_id)
 
         try:
             detail_response = session.get(details_link)
@@ -219,6 +243,7 @@ def get_returns_in_progress(session: AmazonSession) -> list[ReturnSummary]:
                 item_description=item_description,
                 return_status=status_label,
                 return_details_link=details_link,
+                item_image_url=item_image_url,
             )
         )
 
@@ -264,33 +289,64 @@ def get_return_qr_code(session: AmazonSession, return_details_link: str) -> byte
     return qr_response.content
 
 
-async def send_return_qr_if_ready(
+def get_item_image(image_url: str | None) -> bytes | None:
+    """Fetch the item photo, or None. Purely decorative, so never raises.
+
+    Uses plain requests rather than the Amazon session: it's a public CDN
+    URL and has no business receiving the account's cookies.
+    """
+    if not image_url:
+        return None
+    try:
+        response = requests.get(image_url, timeout=30)
+        response.raise_for_status()
+    except requests.RequestException:
+        logger.warning("Could not fetch item image %s", image_url, exc_info=True)
+        return None
+    return response.content or None
+
+
+async def deliver_return(
     session: AmazonSession,
     storage: Storage,
-    return_id: str,
-    return_details_link: str,
-    send_photo: Callable[[bytes], Awaitable[None]],
+    ret: ReturnSummary,
+    message_text: str,
+    send_text: Callable[[str], Awaitable[int | None]],
+    send_photo: Callable[[bytes, str], Awaitable[int | None]],
     *,
-    force: bool = False,
-) -> bool:
-    """Fetch and deliver a return's QR code, via the given send_photo callback.
+    announce: bool,
+    force_qr: bool = False,
+) -> None:
+    """Send a return's item photo + description, and its QR if there is one.
 
-    Shared by poller.py (proactive push) and telegram_bot.py (/returns
-    on-demand). By default only sends once ever (storage-backed dedup),
-    which is what the poller wants - it shouldn't re-push the same QR
-    every poll cycle. Pass force=True (as /returns does) to resend
-    on-demand regardless of that history - a user explicitly asking for
-    their returns status wants the QR again, not "already sent, skipped."
-    Returns True if a QR was actually sent.
+    Shared by poller.py (proactive push) and telegram_bot.py (/returns).
+    The QR is only sent once ever (storage-backed dedup) unless force_qr
+    is set, as /returns does: someone explicitly asking wants it again.
+    With announce=False nothing is sent unless there's a QR to deliver.
+
+    The item photo and QR are separate messages, not an album, so that a
+    rejected item photo can't take the QR down with it, and so the QR
+    shows full size. If the item photo is missing or fails to send, the
+    description moves to the QR caption or a plain text message.
     """
-    if not force and storage.return_qr_already_sent(return_id):
-        return False
+    qr_bytes = None
+    if force_qr or not storage.return_qr_already_sent(ret.return_id):
+        try:
+            qr_bytes = await asyncio.to_thread(get_return_qr_code, session, ret.return_details_link)
+        except ReturnHasNoQRCode:
+            pass
 
-    try:
-        qr_bytes = await asyncio.to_thread(get_return_qr_code, session, return_details_link)
-    except (NotImplementedError, ReturnHasNoQRCode):
-        return False
+    if qr_bytes is None and not announce:
+        return
 
-    await send_photo(qr_bytes)
-    storage.mark_qr_sent(return_id)
-    return True
+    image_bytes = await asyncio.to_thread(get_item_image, ret.item_image_url)
+    described = image_bytes is not None and await send_photo(image_bytes, message_text) is not None
+
+    if qr_bytes is not None:
+        qr_caption = f"Return QR code - {ret.item_description}" if described else message_text
+        if await send_photo(qr_bytes, qr_caption) is not None:
+            described = True
+            storage.mark_qr_sent(ret.return_id)
+
+    if not described:
+        await send_text(message_text)

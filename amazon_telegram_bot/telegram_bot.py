@@ -149,16 +149,16 @@ def build_application(config: Config, amazon: AmazonClient, storage: Storage) ->
         for ret in returns:
             message_text = returns_qr.format_return_message(ret)
 
-            async def _send_photo(photo_bytes: bytes, _text=message_text) -> None:
-                # Photo caption carries the full status text, so this is one
-                # message instead of a separate text message plus a photo.
-                await telegram_send.reply_photo(update, storage, photo_bytes, _text)
-
-            sent_with_photo = await returns_qr.send_return_qr_if_ready(
-                amazon.session, storage, ret.return_id, ret.return_details_link, _send_photo, force=True
+            await returns_qr.deliver_return(
+                amazon.session,
+                storage,
+                ret,
+                message_text,
+                lambda text: telegram_send.reply_text(update, storage, text),
+                lambda photo, caption: telegram_send.reply_photo(update, storage, photo, caption),
+                announce=True,
+                force_qr=True,
             )
-            if not sent_with_photo:
-                await telegram_send.reply_text(update, storage, message_text)
 
     async def delivered_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not _authorized(config, update):

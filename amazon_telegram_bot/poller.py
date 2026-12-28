@@ -169,23 +169,20 @@ async def _poll_once(
 
         storage.upsert_return(ret.return_id, ret.order_number, ret.return_status, datetime.datetime.utcnow().isoformat())
 
-        async def _send_photo(photo_bytes: bytes, _text=message_text) -> None:
-            # Photo caption carries the full status text, so a return that
-            # already has its QR ready gets one message, not two.
-            await telegram_send.send_photo(app, storage, config.telegram_returns_chat_id, photo_bytes, _text)
-
-        # Deliberately not gated on is_bootstrap: the QR is something you
+        # The QR is deliberately not gated on is_bootstrap: it's something you
         # actually need to complete the return, so a pre-existing one from
         # before the bot started shouldn't be swallowed silently.
-        sent_with_photo = await returns_qr.send_return_qr_if_ready(
-            amazon.session, storage, ret.return_id, ret.return_details_link, _send_photo
+        await returns_qr.deliver_return(
+            amazon.session,
+            storage,
+            ret,
+            message_text,
+            lambda text: telegram_send.send_message(app, storage, config.telegram_returns_chat_id, text),
+            lambda photo, caption: telegram_send.send_photo(
+                app, storage, config.telegram_returns_chat_id, photo, caption
+            ),
+            announce=should_announce,
         )
-
-        # Only send a bare text announcement if this was actually a new
-        # return AND the combined photo+caption didn't already cover it
-        # (no QR ready yet, or it wasn't a drop-off return at all).
-        if should_announce and not sent_with_photo:
-            await telegram_send.send_message(app, storage, config.telegram_returns_chat_id, message_text)
 
     if mqtt_client:
         # Reuses orders/returns already fetched this cycle rather than

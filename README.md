@@ -46,7 +46,8 @@ bot will send you a Telegram message telling you to re-run step 3.
 - `/transactions` — recent account transactions.
 - `/status` — actively checks the Amazon login (not just a cached flag),
   reports last successful poll time, and sends `bot.log` as a file.
-- `/returns` — lists in-progress returns and sends any available QR code.
+- `/returns` — lists in-progress returns with a photo of each item, and
+  sends any available QR code.
   See [Returns QR status](#returns-qr-status) for what's confirmed vs.
   still a best-effort guess.
 - `/clear <days>` — deletes every message the bot has sent that's older
@@ -112,11 +113,13 @@ Implemented, based on two real walkthroughs (2026-09-21) since
   (non-terminal) status labels
 
 Still a guess, not yet observed directly:
+- Where the item photo sits in a return card. If it isn't found, the
+  message is sent without it
 - "Drop off by [date]" as the pre-shipment status text
 
 See `amazon_telegram_bot/returns_qr.py`'s docstring for the full breakdown.
 If `/returns` or a return notification looks off, it's likely one of
-these two remaining guesses - report back what you actually see.
+these remaining guesses - report back what you actually see.
 
 ## Home Assistant (MQTT)
 

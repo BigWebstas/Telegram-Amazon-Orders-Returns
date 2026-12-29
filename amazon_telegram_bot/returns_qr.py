@@ -23,6 +23,10 @@ CONFIRMED:
   <a class="a-size-base a-link-normal" href=".../dp/{ASIN}">, confirmed
   against two different cards. This lives on the *list* page, not the
   detail page - no need to visit the detail page just for this field.
+- The item photo is an <img> inside the return card (not wrapped in the
+  product link) with an Amazon CDN /images/I/ URL, confirmed 2026-12-28
+  on nine cards. If not found, messages go out without it and "no item
+  image found" is logged.
 - The QR (drop-off returns only) is a plain <img>, not canvas/JS-rendered:
   a presigned S3 URL like
   https://trans-qrcode-images-na.s3.amazonaws.com/<carrier-tracking-number>.gif
@@ -64,9 +68,6 @@ structure - the card-scoped selectors above came from actual view-source
 snippets instead and have held up across multiple different cards.
 
 BEST EFFORT / UNVERIFIED (revisit once more real examples are seen):
-- The item photo is assumed to be an <img> inside the return card with an
-  Amazon CDN /images/I/ URL. If not found, messages go out without it and
-  "no item image found" is logged.
 - "Drop off by [date]" as the pre-shipment status text is still a guess,
   not yet observed directly.
 - Cards with no item-name link (unlikely, but not proven impossible) fall
@@ -95,9 +96,11 @@ _RETURN_CARD_CLASS = "item-return-history-card"
 _RETURN_STATUS_LINK_ATTRS = {"data-event-type": "returnHistoryItemCard:viewReturnStatus"}
 _ITEM_LINK_SELECTOR = 'a.a-size-base.a-link-normal[href*="/dp/"]'
 # Product photos live under /images/I/; site chrome and lazy-load
-# placeholders live under /images/G/.
+# placeholders live under /images/G/. Amazon may insert an A/B experiment
+# segment first: /images/W/<experiment>/images/I/... (seen 2026-12-28).
 _ITEM_IMAGE_URL_PATTERN = re.compile(
-    r"https://(?:m\.media-amazon|images-na\.ssl-images-amazon)\.com/images/I/[^\"'\s]+$"
+    r"(https://(?:m\.media-amazon|images-na\.ssl-images-amazon)\.com)"
+    r"(?:/images/W/[^/\"'\s]+)?(/images/I/[^\"'\s]+)$"
 )
 # The region segment is optional: Amazon moved from the global S3 hostname
 # to a regional one (s3.us-east-1.amazonaws.com) by 2026-12.
@@ -176,9 +179,11 @@ def _extract_item_image_url(card) -> str | None:
     for img in card.select('a[href*="/dp/"] img') + card.select("img"):
         for attr in ("data-a-hires", "data-src", "src"):
             url = img.get(attr) or ""
-            if _ITEM_IMAGE_URL_PATTERN.match(url):
-                # Swap the thumbnail size modifier for a readable size.
-                return re.sub(r"\._[^/]+_(\.\w+)$", r"._SL500_\1", url)
+            match = _ITEM_IMAGE_URL_PATTERN.match(url)
+            if match:
+                # Drop any experiment segment, and swap the thumbnail size
+                # modifier for a readable size.
+                return re.sub(r"\._[^/]+_(\.\w+)$", r"._SL500_\1", match.group(1) + match.group(2))
     return None
 
 
